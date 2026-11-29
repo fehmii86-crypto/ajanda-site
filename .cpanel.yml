@@ -1,0 +1,4 @@
+deployment:
+  tasks:
+    - export DEPLOYPATH=/home/gidabizd/ajanda.gidabizde.com/
+    - /bin/cp -R * $DEPLOYPATH
