@@ -1,5 +1,11 @@
-const CACHE_NAME = 'aetheris-ajanda-pwa-v3';
-const PRECACHE_URLS = ['./manifest.json', './icon.svg', './pwa-192x192.png', './pwa-512x512.png'];
+const CACHE_NAME = 'aetheris-ajanda-static-v4';
+const PRECACHE_URLS = [
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/apple-touch-icon.png',
+];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -26,34 +32,63 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-  const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin) return;
+function isStaticAssetRequest(request, url) {
+  // Strictly same-origin only — NEVER touch Supabase or any external API
+  if (url.origin !== self.location.origin) return false;
+  if (url.hostname.includes('supabase.co') || url.hostname.includes('supabase.in')) return false;
 
-  // Never intercept Vite dev/HMR or API endpoints
+  const p = url.pathname;
+  // Never intercept API, auth, realtime, rest, storage, or dev/HMR endpoints
   if (
-    url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/@') ||
-    url.pathname.startsWith('/src/') ||
-    url.pathname.startsWith('/node_modules/')
+    p.startsWith('/api/') ||
+    p.startsWith('/rest/') ||
+    p.startsWith('/auth/') ||
+    p.startsWith('/realtime/') ||
+    p.startsWith('/storage/') ||
+    p.startsWith('/@') ||
+    p.startsWith('/src/') ||
+    p.startsWith('/node_modules/')
   ) {
-    return;
+    return false;
   }
 
-  // Network-first strategy: always serve fresh response when online, fallback to cache or valid Response offline
+  // Only cache built static assets, icons, manifest, fonts, or HTML shell
+  if (request.mode === 'navigate') return true;
+  if (p.startsWith('/assets/') || p.startsWith('/icons/')) return true;
+  return /\.(?:js|css|png|jpg|jpeg|webp|svg|ico|woff2?|webmanifest|json)$/i.test(p);
+}
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
+    return;
+  }
+  if (!isStaticAssetRequest(event.request, url)) return;
+
+  // Network-first for static shell & assets so deployments propagate immediately,
+  // with cache fallback when offline.
   event.respondWith(
     fetch(event.request)
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.put(event.request, clone))
+            .catch(() => {});
         }
         return response;
       })
       .catch(async () => {
         const cached = await caches.match(event.request);
         if (cached) return cached;
+        if (event.request.mode === 'navigate') {
+          const rootCached = await caches.match('/');
+          if (rootCached) return rootCached;
+        }
         return new Response('', { status: 503, statusText: 'Offline' });
       })
   );
@@ -61,17 +96,36 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const data = (event.notification && event.notification.data) || {};
+  const dateIso = typeof data.dateIso === 'string' ? data.dateIso : '';
+  const noteId = typeof data.noteId === 'string' ? data.noteId : '';
+  const targetUrl =
+    typeof data.url === 'string' && data.url
+      ? data.url
+      : dateIso
+      ? `/?date=${encodeURIComponent(dateIso)}`
+      : '/';
+
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
       .then((clientList) => {
         for (const client of clientList) {
           if ('focus' in client) {
+            try {
+              client.postMessage({
+                type: 'OPEN_AGENDA_TARGET',
+                dateIso,
+                noteId,
+              });
+            } catch {
+              // ignore postMessage errors
+            }
             return client.focus();
           }
         }
         if (self.clients.openWindow) {
-          return self.clients.openWindow('/');
+          return self.clients.openWindow(targetUrl);
         }
         return undefined;
       })
